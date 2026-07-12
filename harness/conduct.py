@@ -26,8 +26,14 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+
+from harness import telemetry
+from harness.telemetry import get_tracer
 
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled"})
+
+_tracer = get_tracer(__name__)
 
 
 class ConductError(RuntimeError):
@@ -118,6 +124,12 @@ class ConductClient:
             headers={"Authorization": f"Bearer {resolved_token}"},
             timeout=timeout_s,
         )
+        # Injects `traceparent` on every outbound request. Conduct instruments
+        # FastAPI, which extracts it — so our client span becomes the parent of
+        # conduct's server span for free. Per-instance (not the global
+        # instrument()) so importing this module never mutates a caller's
+        # unrelated httpx clients.
+        HTTPXClientInstrumentor.instrument_client(self._client)
 
     def __enter__(self) -> ConductClient:
         return self
@@ -190,17 +202,82 @@ class ConductClient:
         timeout. The interval intentionally stays short — Conduct's worker
         is fast for local jobs and we want responsive failure reporting.
         """
-        deadline = time.monotonic() + timeout_s
-        while True:
-            job = self.get_job(job_id)
-            if job.status in TERMINAL_STATUSES:
-                return job
-            if time.monotonic() >= deadline:
-                raise ConductError(
-                    f"job {job_id} did not reach terminal state within "
-                    f"{timeout_s}s (last status: {job.status})"
-                )
-            time.sleep(interval_s)
+        # One span for the whole wait, not one per GET — the poll count is an
+        # attribute, not a hundred sibling spans. This span is where a bench
+        # run's wall-clock actually goes (the worker is doing the inference),
+        # so its duration is the number worth staring at in Tempo.
+        with _tracer.start_as_current_span("wander.conduct.poll") as span:
+            span.set_attribute(telemetry.JOB_ID, job_id)
+            deadline = time.monotonic() + timeout_s
+            polls = 0
+            while True:
+                job = self.get_job(job_id)
+                polls += 1
+                if job.status in TERMINAL_STATUSES:
+                    span.set_attribute(telemetry.POLL_COUNT, polls)
+                    span.set_attribute("job.status", job.status)
+                    if job.model_used:
+                        span.set_attribute(telemetry.MODEL_USED, job.model_used)
+                    return job
+                if time.monotonic() >= deadline:
+                    span.set_attribute(telemetry.POLL_COUNT, polls)
+                    span.set_attribute("job.status", job.status)
+                    raise ConductError(
+                        f"job {job_id} did not reach terminal state within "
+                        f"{timeout_s}s (last status: {job.status})"
+                    )
+                time.sleep(interval_s)
+
+    def poll_shadows_until_terminal(
+        self,
+        parent_job_id: str,
+        *,
+        interval_s: float = 2.0,
+        timeout_s: float = 600.0,
+    ) -> list[Shadow]:
+        """Wait for every shadow of `parent_job_id` to reach a terminal state.
+
+        Conduct drains shadows from a *lower-priority* queue than primaries
+        (SimpleWorker takes [main, media, shadow] left-to-right), so a shadow
+        is routinely still `running` at the instant its primary goes
+        `complete`. Reading shadow status once — which is what the bench used
+        to do — therefore drops the slower model from the comparison on any
+        spec the primary finishes quickly. The e4b-vs-12b differential is the
+        whole point of the bench, so that silent drop is fatal to it.
+
+        An empty shadow list means the routing rule has no eval_shadow_models
+        for this client, not "they haven't been created yet" — Conduct writes
+        the shadow rows when the job is submitted with force_shadows. So an
+        empty first read returns immediately rather than blocking for the
+        full timeout.
+
+        On timeout we log and return the last-known states rather than
+        raising: one wedged shadow shouldn't discard the results of the
+        models that did finish. Non-terminal shadows fall through to the
+        caller's existing "skipped" handling.
+        """
+        with _tracer.start_as_current_span("wander.conduct.poll_shadows") as span:
+            span.set_attribute(telemetry.JOB_ID, parent_job_id)
+            shadows = self.list_shadows(parent_job_id)
+            span.set_attribute("bench.shadow_count", len(shadows))
+            if not shadows:
+                return []
+
+            deadline = time.monotonic() + timeout_s
+            polls = 0
+            while True:
+                polls += 1
+                pending = [s for s in shadows if s.status not in TERMINAL_STATUSES]
+                if not pending:
+                    span.set_attribute(telemetry.POLL_COUNT, polls)
+                    span.set_attribute("bench.shadow_pending", 0)
+                    return shadows
+                if time.monotonic() >= deadline:
+                    span.set_attribute(telemetry.POLL_COUNT, polls)
+                    span.set_attribute("bench.shadow_pending", len(pending))
+                    return shadows
+                time.sleep(interval_s)
+                shadows = self.list_shadows(parent_job_id)
 
     # ----- internals ----------------------------------------------------
 

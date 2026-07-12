@@ -36,11 +36,37 @@ from typing import Any
 from bench.goldens import load_golden
 from bench.properties import CARGO_TOML_WITH_PROPTEST, has_property, load_property
 from bench.specs import load_spec
+from harness import telemetry
 from harness.conduct import ConductClient, ConductError, Job, Shadow
+from harness.telemetry import get_tracer
 
 from .store import Store
 
 log = logging.getLogger(__name__)
+
+_tracer = get_tracer(__name__)
+
+
+def _stamp_target(span, r: "TargetResult") -> None:
+    """Put a target's Conduct identity on a span.
+
+    A "target" is either the primary job or one of its shadows, and conduct
+    names those two things with different attribute keys (`job.id` vs
+    `shadow.id` / `shadow.parent_job_id`). Match its keys exactly so a wander
+    span and the conduct worker span for the same unit of work can be joined
+    on a shared attribute — see harness/telemetry.py on why that's load-bearing.
+    """
+    span.set_attribute(telemetry.TARGET_KIND, r.kind)
+    if r.kind == "shadow":
+        span.set_attribute(telemetry.SHADOW_ID, r.conduct_job_id)
+        span.set_attribute(telemetry.SHADOW_MODEL, r.model)
+        if r.parent_conduct_job_id:
+            span.set_attribute(
+                telemetry.SHADOW_PARENT_JOB_ID, r.parent_conduct_job_id
+            )
+    else:
+        span.set_attribute(telemetry.JOB_ID, r.conduct_job_id)
+        span.set_attribute(telemetry.MODEL_USED, r.model)
 
 
 @dataclass
@@ -165,6 +191,44 @@ def _eval_one_target(
 ) -> None:
     """Submit + poll + persist the code_eval for one target (primary or shadow).
     Mutates `result` in place and writes to the store."""
+    with _tracer.start_as_current_span("wander.bench.eval") as span:
+        _stamp_target(span, result)
+        span.set_attribute(telemetry.SPEC_ID, spec_id)
+        span.set_attribute("bench.has_property_suite", property_src is not None)
+        _eval_one_target_inner(
+            client=client, store=store, run_id=run_id, result=result,
+            gen_row_id=gen_row_id, golden_src=golden_src,
+            property_src=property_src, spec_id=spec_id,
+            poll_timeout_s=poll_timeout_s,
+        )
+        # Scores land on the span as well as in SQLite, so "show me every
+        # trace where golden < 1.0" is a Tempo query rather than a join
+        # against runs.db. That's the fastest path to "which model failed
+        # this spec, and what was it doing when it did".
+        for name, score in result.dimensions.items():
+            span.set_attribute(f"bench.dimension.{name}", score)
+        if result.eval_status:
+            span.set_attribute("bench.eval_status", result.eval_status)
+        if result.eval_job_id:
+            # The code_eval job is its own Conduct job — carry its id so the
+            # sandbox run is reachable from here too, not just the generation.
+            span.set_attribute("bench.eval_job_id", result.eval_job_id)
+        if result.eval_error:
+            span.set_attribute("bench.eval_error", result.eval_error)
+
+
+def _eval_one_target_inner(
+    *,
+    client: ConductClient,
+    store: Store,
+    run_id: int,
+    result: TargetResult,
+    gen_row_id: int,
+    golden_src: str,
+    property_src: str | None,
+    spec_id: str,
+    poll_timeout_s: float,
+) -> None:
     try:
         ev = _submit_eval(
             client,
@@ -280,62 +344,101 @@ def run_spec(
     client = client or ConductClient()
     store = store or Store()
     try:
-        started = datetime.now(UTC).isoformat(timespec="seconds")
-        run_id = store.start_run(spec_id, started_at=started)
+        with _tracer.start_as_current_span("wander.bench.run_spec") as run_span:
+            run_span.set_attribute(telemetry.SPEC_ID, spec_id)
+            run_span.set_attribute("bench.has_property_suite", property_src is not None)
 
-        # 1) Submit the primary code_generation with force_shadows=True.
-        try:
-            primary = _submit_primary_gen(client, spec_id=spec_id)
-        except ConductError as e:
-            log.error("primary gen submit failed: %s", e)
+            started = datetime.now(UTC).isoformat(timespec="seconds")
+            run_id = store.start_run(spec_id, started_at=started)
+            run_span.set_attribute(telemetry.RUN_ID, run_id)
+
+            # 1-3) Generation: submit the primary, wait for it, discover its
+            # shadows. One span for the whole fan-out — the per-model work is
+            # conduct's to trace, ours is "how long until the fleet was ready
+            # to evaluate".
+            with _tracer.start_as_current_span("wander.bench.gen") as gen_span:
+                gen_span.set_attribute(telemetry.SPEC_ID, spec_id)
+                gen_span.set_attribute(telemetry.JOB_TASK_TYPE, "code_generation")
+
+                # 1) Submit the primary code_generation with force_shadows=True.
+                try:
+                    primary = _submit_primary_gen(client, spec_id=spec_id)
+                except ConductError as e:
+                    log.error("primary gen submit failed: %s", e)
+                    finished = datetime.now(UTC).isoformat(timespec="seconds")
+                    store.finish_run(run_id, finished_at=finished)
+                    raise
+                gen_span.set_attribute(telemetry.JOB_ID, primary.job_id)
+
+                # 2) Poll the primary.
+                try:
+                    primary = client.poll_until_terminal(
+                        primary.job_id, timeout_s=poll_timeout_s
+                    )
+                except ConductError as e:
+                    log.error("primary gen poll failed: %s", e)
+                    finished = datetime.now(UTC).isoformat(timespec="seconds")
+                    store.finish_run(run_id, finished_at=finished)
+                    raise
+
+                # 3) Build target list: primary + every shadow (deterministic order).
+                #
+                # Shadows must be *waited on*, not merely listed. They drain
+                # from conduct's low-priority shadow queue, so on a fast spec
+                # they're still `running` at the moment the primary completes —
+                # and step 4 skips any target that isn't `complete`, silently
+                # costing us the cross-model differential the bench exists to
+                # produce.
+                primary_result = _target_from_primary(primary)
+                shadows = (
+                    client.poll_shadows_until_terminal(
+                        primary.job_id, timeout_s=poll_timeout_s
+                    )
+                    if primary.status == "complete"
+                    else []
+                )
+                stalled = [s for s in shadows if s.status != "complete"]
+                if stalled:
+                    log.warning(
+                        "%d shadow(s) never completed: %s",
+                        len(stalled),
+                        ", ".join(f"{s.model}={s.status}" for s in stalled),
+                    )
+                log.info(
+                    "primary=%s status=%s; %d shadow(s)",
+                    primary_result.model, primary_result.gen_status, len(shadows),
+                )
+                gen_span.set_attribute(telemetry.MODEL_USED, primary_result.model)
+                gen_span.set_attribute("job.status", primary_result.gen_status)
+                # Shadow count is the tell for a mis-set routing rule: 0 shadows
+                # means the fleet never fanned out and the whole differential the
+                # bench exists to measure is silently absent.
+                gen_span.set_attribute("bench.shadow_count", len(shadows))
+                gen_span.set_attribute("bench.shadow_stalled", len(stalled))
+
+            targets: list[TargetResult] = [primary_result] + [
+                _target_from_shadow(s, parent_id=primary.job_id) for s in shadows
+            ]
+            run_span.set_attribute("bench.target_count", len(targets))
+
+            # 4) For each target: persist + (if generated cleanly) submit code_eval.
+            for t in targets:
+                gen_row_id = _persist_target(store, run_id=run_id, r=t)
+                if t.gen_status != "complete":
+                    continue
+                _eval_one_target(
+                    client=client, store=store, run_id=run_id, result=t,
+                    gen_row_id=gen_row_id, golden_src=golden_src,
+                    property_src=property_src, spec_id=spec_id,
+                    poll_timeout_s=poll_timeout_s,
+                )
+
             finished = datetime.now(UTC).isoformat(timespec="seconds")
             store.finish_run(run_id, finished_at=finished)
-            raise
-
-        # 2) Poll the primary.
-        try:
-            primary = client.poll_until_terminal(
-                primary.job_id, timeout_s=poll_timeout_s
+            return RunSummary(
+                run_id=run_id, spec_id=spec_id,
+                started_at=started, finished_at=finished, results=targets,
             )
-        except ConductError as e:
-            log.error("primary gen poll failed: %s", e)
-            finished = datetime.now(UTC).isoformat(timespec="seconds")
-            store.finish_run(run_id, finished_at=finished)
-            raise
-
-        # 3) Build target list: primary + every shadow (in deterministic order).
-        primary_result = _target_from_primary(primary)
-        shadows = (
-            client.list_shadows(primary.job_id)
-            if primary.status == "complete"
-            else []
-        )
-        log.info(
-            "primary=%s status=%s; %d shadow(s)",
-            primary_result.model, primary_result.gen_status, len(shadows),
-        )
-        targets: list[TargetResult] = [primary_result] + [
-            _target_from_shadow(s, parent_id=primary.job_id) for s in shadows
-        ]
-
-        # 4) For each target: persist + (if generated cleanly) submit code_eval.
-        for t in targets:
-            gen_row_id = _persist_target(store, run_id=run_id, r=t)
-            if t.gen_status != "complete":
-                continue
-            _eval_one_target(
-                client=client, store=store, run_id=run_id, result=t,
-                gen_row_id=gen_row_id, golden_src=golden_src,
-                property_src=property_src, spec_id=spec_id,
-                poll_timeout_s=poll_timeout_s,
-            )
-
-        finished = datetime.now(UTC).isoformat(timespec="seconds")
-        store.finish_run(run_id, finished_at=finished)
-        return RunSummary(
-            run_id=run_id, spec_id=spec_id,
-            started_at=started, finished_at=finished, results=targets,
-        )
     finally:
         if owned_store:
             store.close()

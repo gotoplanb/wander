@@ -19,6 +19,7 @@ import sys
 
 from bench.specs import list_specs
 from harness.conduct import ConductError
+from harness.telemetry import init_telemetry, shutdown as shutdown_telemetry
 
 from .orchestrator import RunSummary, run_spec
 
@@ -127,6 +128,21 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(asctime)s %(levelname)s %(name)s — %(message)s",
     )
+    # Traces + logs to Watchtower's Alloy. Safe to call with the collector
+    # down — export degrades, the run doesn't. Set OTEL_SDK_DISABLED=true to
+    # opt out entirely.
+    init_telemetry(role="bench")
+    try:
+        return _main_inner(args)
+    finally:
+        # A bench run is a short-lived process holding a batching exporter:
+        # without this flush the spans for the run that just took ten minutes
+        # die in the buffer at interpreter exit. (init_telemetry also wires
+        # this to atexit; calling it here just makes the ordering explicit.)
+        shutdown_telemetry()
+
+
+def _main_inner(args: argparse.Namespace) -> int:
     if args.all:
         return _run_all(args.poll_timeout_s)
     try:
