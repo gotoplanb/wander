@@ -329,12 +329,19 @@ def run_spec(
     client: ConductClient | None = None,
     store: Store | None = None,
     poll_timeout_s: float = 600.0,
+    trial: int | None = None,
 ) -> RunSummary:
     """Run one spec across the Conduct-configured fleet end-to-end.
 
     No fleet argument by design — the harness doesn't pick models. To
     change which models compete on `code_generation`, edit the routing
     rule's `eval_shadow_models` in Conduct.
+
+    `trial` is the 1-based repeat index when a spec is sampled more than
+    once (`--repeat`). It only labels the span — each trial is an ordinary,
+    independent run row. One sample per spec can't separate "this model
+    can't do it" from "this model got unlucky once", which is exactly the
+    ambiguity the first clean corpus run left us with.
     """
     golden_src = load_golden(spec_id)  # fail fast if missing
     property_src = load_property(spec_id) if has_property(spec_id) else None
@@ -347,6 +354,8 @@ def run_spec(
         with _tracer.start_as_current_span("wander.bench.run_spec") as run_span:
             run_span.set_attribute(telemetry.SPEC_ID, spec_id)
             run_span.set_attribute("bench.has_property_suite", property_src is not None)
+            if trial is not None:
+                run_span.set_attribute("bench.trial", trial)
 
             started = datetime.now(UTC).isoformat(timespec="seconds")
             run_id = store.start_run(spec_id, started_at=started)

@@ -50,6 +50,15 @@ def _parser() -> argparse.ArgumentParser:
         help="Per-job poll timeout in seconds (default: 600).",
     )
     p.add_argument(
+        "--repeat", type=int, default=1, metavar="N",
+        help=(
+            "Sample each spec N times (default: 1). Each trial is an "
+            "independent run row. n=1 cannot tell a model that can't do a "
+            "spec apart from one that got unlucky once — use n>=5 before "
+            "reading anything into a per-spec pass/fail."
+        ),
+    )
+    p.add_argument(
         "-v", "--verbose", action="store_true",
         help="Log every step (otherwise warnings only).",
     )
@@ -93,24 +102,29 @@ def _print_summary(summary: RunSummary) -> None:
         print()
 
 
-def _run_all(poll_timeout_s: float) -> int:
+def _run_all(poll_timeout_s: float, repeat: int = 1) -> int:
     specs = list_specs()
-    print(f"running {len(specs)} specs across the fleet...")
+    total = len(specs) * repeat
+    print(f"running {len(specs)} specs x {repeat} trial(s) = {total} runs...")
     summaries: list[RunSummary] = []
     errors: list[tuple[str, str]] = []
     for spec in specs:
-        try:
-            summary = run_spec(spec.id, poll_timeout_s=poll_timeout_s)
-            summaries.append(summary)
-            _print_summary(summary)
-        except ConductError as e:
-            errors.append((spec.id, str(e)))
-            print(f"\n[{spec.id}] conduct error: {e}\n", file=sys.stderr)
-        except FileNotFoundError as e:
-            errors.append((spec.id, str(e)))
-            print(f"\n[{spec.id}] not found: {e}\n", file=sys.stderr)
+        for trial in range(1, repeat + 1):
+            label = spec.id if repeat == 1 else f"{spec.id} [trial {trial}/{repeat}]"
+            try:
+                summary = run_spec(
+                    spec.id, poll_timeout_s=poll_timeout_s, trial=trial,
+                )
+                summaries.append(summary)
+                _print_summary(summary)
+            except ConductError as e:
+                errors.append((label, str(e)))
+                print(f"\n[{label}] conduct error: {e}\n", file=sys.stderr)
+            except FileNotFoundError as e:
+                errors.append((label, str(e)))
+                print(f"\n[{label}] not found: {e}\n", file=sys.stderr)
     print()
-    print(f"ran {len(summaries)} / {len(specs)} specs successfully")
+    print(f"ran {len(summaries)} / {total} runs successfully")
     if errors:
         print(f"errors on {len(errors)}:")
         for spec_id, msg in errors:
@@ -143,20 +157,28 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main_inner(args: argparse.Namespace) -> int:
+    if args.repeat < 1:
+        print("--repeat must be >= 1", file=sys.stderr)
+        return 2
     if args.all:
-        return _run_all(args.poll_timeout_s)
-    try:
-        summary = run_spec(
-            args.spec, poll_timeout_s=args.poll_timeout_s,
-        )
-    except ConductError as e:
-        print(f"conduct error: {e}", file=sys.stderr)
-        return 2
-    except FileNotFoundError as e:
-        print(f"not found: {e}", file=sys.stderr)
-        return 2
-    _print_summary(summary)
-    primary = summary.results[0] if summary.results else None
+        return _run_all(args.poll_timeout_s, args.repeat)
+
+    summaries: list[RunSummary] = []
+    for trial in range(1, args.repeat + 1):
+        try:
+            summary = run_spec(
+                args.spec, poll_timeout_s=args.poll_timeout_s, trial=trial,
+            )
+        except ConductError as e:
+            print(f"conduct error: {e}", file=sys.stderr)
+            return 2
+        except FileNotFoundError as e:
+            print(f"not found: {e}", file=sys.stderr)
+            return 2
+        summaries.append(summary)
+        _print_summary(summary)
+
+    primary = summaries[-1].results[0] if summaries[-1].results else None
     if primary is None or primary.gen_status not in {"complete"}:
         return 1
     return 0
