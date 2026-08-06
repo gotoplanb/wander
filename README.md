@@ -22,7 +22,8 @@ wander/
 ├── harness/         — shared client patterns (scorers, rubrics, Conduct wrappers)
 ├── episodes/        — text-adventure SQLite packs (forest-demo, kq1, locked-garden,
 │                       quartermaster, salvage-run, road-of-yellow-brick, lost-tail)
-└── scripts/         — episode migrations
+├── scripts/         — episode migrations
+└── docs/            — incident-response reference cards (see docs/README.md)
 ```
 
 ## Status
