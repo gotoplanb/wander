@@ -9,10 +9,20 @@ logs.
 > Metrics are real-time and localize. Logs lag but explain.
 > **Localize before you read.**
 
+## Two modes — know which you're in
+
+The auto-shop model. The point is to know whether you're *observing* or
+*interrogating*, and not to confuse the two.
+
+- **Highway mode** — steady state. You're *observing*: wait for a threshold before you act. Don't chase ghosts — running at full alert all the time just cries wolf and burns you out.
+- **Race mode** — release support and active incidents. You're *interrogating*: assume something's broken until you've confirmed it isn't. Like shaking out a car on the track, *anything* abnormal counts as "yellow."
+
+**This card is race mode.** The ladder below is how you interrogate.
+
 ## Be on the right screen
 - **Operate** from the real-time service-metrics view — nothing but latency / requests / errors.
 - The summary/release dashboard (with the big health gauges) is the **broadcast** view — good for the periodic snapshot you post, not for diagnosing. The gauges are the *most lagged* thing on it; your eyes belong on the real-time errors panel.
-- The moment anything reads abnormal — to *any* degree — the summary view is no longer enough. Drill. (**"Yellow" is a posture, not a literal color to wait for.** At the escalation desk, if you're waiting for the dashboard to actually turn yellow, you've already waited too long.)
+- **In race mode, the moment anything reads abnormal — to *any* degree — the summary view is no longer enough. Drill.** "Yellow" is the posture, not a literal color; if you're waiting for the dashboard to actually turn yellow, you've already waited too long.
 
 ## The ladder — climb until you can name the ask
 1. **Service metrics** (real-time) → *which service?* Isolate the climbing line.
