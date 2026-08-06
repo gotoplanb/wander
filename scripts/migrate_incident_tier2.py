@@ -102,13 +102,39 @@ CREATE TABLE transitions (
     condition TEXT NOT NULL,
     next_scene_id TEXT NOT NULL,
     state_delta TEXT NOT NULL DEFAULT '{}',
+    -- Evidence guard (wander#28): JSON list of world_state keys that must all
+    -- be truthy for this branch to be followable. The engine enforces it, so
+    -- an outcome can depend on collected evidence deterministically.
+    requires TEXT NOT NULL DEFAULT '[]',
     UNIQUE (scene_id, position),
     FOREIGN KEY (scene_id) REFERENCES scenes(id),
     FOREIGN KEY (next_scene_id) REFERENCES scenes(id)
 );
 
 CREATE INDEX idx_transitions_scene ON transitions(scene_id);
+
+-- The evidence-bag manifest (wander#28): which world_state flags are
+-- collectible items, in what order, and how they read to the player. The
+-- engine reframes these flags as a "bag" the player can ask to see.
+CREATE TABLE inventory_items (
+    item_key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    position INTEGER NOT NULL
+);
 """
+
+# The bag. Every flag here is one the player earns by taking the right action
+# at the right rung of the ladder — collecting it is characterizing. The
+# finale requires a specific SET of these (not just a count): you cannot hand
+# up a clean escalation without the evidence that makes it routable.
+INVENTORY_ITEMS = [
+    ("read_handoff", "Tier 1's handoff, read in full"),
+    ("confirmed_scope", "True blast radius — all LOBs at ~100% failure"),
+    ("correct_responsibility", "Determination: external (supplier), per the logs"),
+    ("declared_p1", "Priority declared: P1"),
+    ("notified_supplier", "Supplier notified, with the failing session IDs"),
+    ("escalated_t3", "Tier 3 paged, in parallel"),
+]
 
 EPISODE_META = {
     "id": "incident-tier2",
@@ -120,7 +146,7 @@ EPISODE_META = {
         "notify the party that can fix it, and hand leadership a decision "
         "brief — before the fifteen-minute partner clock runs out."
     ),
-    "version": "0.1.0",
+    "version": "0.2.0",
     "author": "Dave Stanton",
     "world_constraints": (
         "Setting: a modern online booking platform's incident response, "
@@ -583,17 +609,25 @@ SCENES = [
             "is vague and makes leadership do the synthesis ('still looking "
             "into booking failures, seems supplier-side, will keep you "
             "posted').\n\n"
-            "ROUTING:\n"
-            "- Writes a real decision brief (scope + determination + "
-            "priority + actions + a leadership ask) AND 5-6 markers set → 0 "
-            "(contained).\n"
-            "- Writes a serviceable brief but only 3-4 markers set, or the "
-            "message reads more like a status update than a brief → 1 "
-            "(managed handoff).\n"
-            "- The brief is a bare status update with no scope/determination/"
-            "ask, OR scope or responsibility was never established "
-            "(confirmed_scope false or correct_responsibility false), OR 2 or "
-            "fewer markers set → 2 (scramble).\n\n"
+            "ROUTING — pick purely on the QUALITY of the brief the player "
+            "wrote. Do NOT try to check the world-state block or the evidence "
+            "here; the engine separately enforces that the outcome can't exceed "
+            "the evidence actually collected (a great brief with the receipts "
+            "missing gets held back automatically). Judge only the writing.\n\n"
+            "Discriminator: a decision brief lets leadership ACT without a "
+            "follow-up question. If the message would make leadership reply "
+            "'what's the scope?' or 'is it us or them?' or 'what have you "
+            "done?', it is NOT a brief. Hedging language with no specifics — "
+            "'still looking', 'seems supplier-side', 'will keep you posted' — "
+            "is a status update no matter how calm it reads.\n"
+            "- 0: a real decision brief — states impact scope, the internal/"
+            "external determination, the priority and why, the actions already "
+            "taken, and a clear ask of leadership. Leadership could act on it "
+            "as-is.\n"
+            "- 1: a partial brief — has some of those elements but leaves "
+            "leadership needing one or two follow-ups.\n"
+            "- 2: a bare status update or a raw dump — vague, no hard scope, no "
+            "determination, no ask; leadership would have to start over.\n\n"
             "VERDICT: good = a genuine decision brief that lets leadership "
             "act without re-investigating; partial = serviceable but hedged "
             "or thin; poor = a status update or a raw dump.\n\n"
@@ -610,17 +644,27 @@ SCENES = [
         "ambient_video": V["fun"],
         "is_terminal": False,
         "outcome": None,
+        # The AI picks by brief quality (0/1/2); `requires` then enforces the
+        # evidence deterministically. Authored best-first: contained needs the
+        # full routing-critical set; managed needs at least scope + cause (so a
+        # great brief with the receipts missing lands here); scramble is the
+        # unconditional floor. read_handoff is hygiene — not gated on.
         "transitions": [
             {
-                "condition": "the player writes a real decision brief (scope, determination, priority, actions taken, leadership ask) and five or six preparation markers are set",
+                "condition": "the player writes a real decision brief — scope, determination, priority, actions taken, and a clear leadership ask",
                 "next_scene_id": "ending_contained",
+                "requires": [
+                    "confirmed_scope", "correct_responsibility", "declared_p1",
+                    "notified_supplier", "escalated_t3",
+                ],
             },
             {
-                "condition": "the player writes a serviceable brief but only three or four markers are set, or the message reads more like a status update",
+                "condition": "the player writes a serviceable brief that is missing pieces or reads more like a status update",
                 "next_scene_id": "ending_managed_handoff",
+                "requires": ["confirmed_scope", "correct_responsibility"],
             },
             {
-                "condition": "the brief is a bare status update with no scope or determination or ask, or scope or responsibility was never established, or two or fewer markers are set",
+                "condition": "the brief is a bare status update or a raw dump with no scope, determination, or ask",
                 "next_scene_id": "ending_scramble",
             },
         ],
@@ -787,6 +831,10 @@ def main() -> None:
     scene_ids = {s["id"] for s in SCENES}
     known_flags = set(EPISODE_META["initial_world_state"])
     assert EPISODE_META["opening_scene_id"] in scene_ids, "opening scene missing"
+    # Every bag item must be a real world_state flag, or the printed bag and
+    # the finale gating would reference evidence the game never sets.
+    for item_key, _label in INVENTORY_ITEMS:
+        assert item_key in known_flags, f"inventory item {item_key!r} is not a world_state flag"
     for scene in SCENES:
         for t in scene["transitions"]:
             assert t["next_scene_id"] in scene_ids, (
@@ -795,6 +843,10 @@ def main() -> None:
             for flag in t.get("state_delta", {}):
                 assert flag in known_flags, (
                     f"{scene['id']}: state_delta sets unknown flag {flag!r}"
+                )
+            for flag in t.get("requires", []):
+                assert flag in known_flags, (
+                    f"{scene['id']}: requires unknown flag {flag!r}"
                 )
         if scene["is_terminal"]:
             assert not scene["transitions"], f"{scene['id']}: terminal with transitions"
@@ -846,16 +898,23 @@ def main() -> None:
             for pos, t in enumerate(scene["transitions"]):
                 conn.execute(
                     "INSERT INTO transitions "
-                    "(scene_id, position, condition, next_scene_id, state_delta) "
-                    "VALUES (?, ?, ?, ?, ?)",
+                    "(scene_id, position, condition, next_scene_id, state_delta, requires) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
                     (
                         scene["id"],
                         pos,
                         t["condition"],
                         t["next_scene_id"],
                         json.dumps(t.get("state_delta", {})),
+                        json.dumps(t.get("requires", [])),
                     ),
                 )
+        for pos, (item_key, label) in enumerate(INVENTORY_ITEMS):
+            conn.execute(
+                "INSERT INTO inventory_items (item_key, label, position) "
+                "VALUES (?, ?, ?)",
+                (item_key, label, pos),
+            )
         conn.commit()
 
         scene_count = conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0]
@@ -868,10 +927,14 @@ def main() -> None:
         stateful_transition_count = conn.execute(
             "SELECT COUNT(*) FROM transitions WHERE state_delta != '{}'"
         ).fetchone()[0]
+        inventory_count = conn.execute(
+            "SELECT COUNT(*) FROM inventory_items"
+        ).fetchone()[0]
         print(f"Wrote {DB_PATH}")
         print(f"  scenes:                {scene_count}  ({terminal_count} terminal)")
         print(f"  transitions:           {transition_count}")
         print(f"  stateful transitions:  {stateful_transition_count}")
+        print(f"  inventory items:       {inventory_count}")
     finally:
         conn.close()
 

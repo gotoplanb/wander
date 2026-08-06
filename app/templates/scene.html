@@ -29,6 +29,20 @@
             </div>
         {% endif %}
 
+        {% if bag %}
+            <div class="bag">
+                <div class="bag-header">Evidence bag</div>
+                <ul class="bag-list">
+                    {% for item in bag %}
+                        <li class="bag-item {{ 'bag-have' if item.collected else 'bag-missing' }}">
+                            <span class="bag-mark">{{ '✓' if item.collected else '○' }}</span>
+                            <span class="bag-label">{{ item.label }}</span>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        {% endif %}
+
         <p class="narrative">{{ scene.narrative }}</p>
 
         {% if not scene.is_terminal and choices %}
@@ -44,6 +58,22 @@
                         {{ choice.text }}
                     </button>
                 {% endfor %}
+            </form>
+        {% endif %}
+
+        {% if not scene.is_terminal %}
+            <form class="freetext"
+                  hx-post="/action/{{ scene.id }}"
+                  hx-target="#scene-container"
+                  hx-swap="innerHTML"
+                  hx-on::after-request="this.reset()">
+                <input class="freetext-input"
+                       type="text"
+                       name="action_text"
+                       placeholder="Type your own action — or ask &ldquo;what&rsquo;s in my bag?&rdquo;"
+                       autocomplete="off"
+                       required>
+                <button class="freetext-submit" type="submit">Act</button>
             </form>
         {% endif %}
     </div>

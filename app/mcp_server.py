@@ -25,6 +25,7 @@ from typing import Any
 from fastmcp import FastMCP
 from pydantic import ValidationError
 
+from app import inventory
 from app.episodes import load_episode
 from app.models import Evaluation
 from app.prompts import (
@@ -33,7 +34,7 @@ from app.prompts import (
     choices_user_prompt,
     eval_user_prompt,
 )
-from app.scenes import Scene
+from app.scenes import Scene, select_transition
 from app.session import ActionRecord, SessionState, reset_session
 
 mcp = FastMCP("wander")
@@ -119,6 +120,16 @@ def evaluate_action(action_text: str) -> dict[str, Any]:
         return {"error": "No active episode. Call start_episode first."}
     episode = load_episode(state.episode_id)
     scene = episode.scenes[state.current_scene_id]
+    # "What's in my bag?" is a meta-command: return the collected evidence and
+    # do NOT produce an eval_request. The `inventory` marker tells the client
+    # to print the bag and skip the whole evaluate/advance turn — no scoring,
+    # no scene advance.
+    if inventory.is_inventory_query(action_text):
+        return {
+            "inventory": inventory.render_bag_text(episode, state.world_state),
+            "current_scene_id": scene.id,
+            "world_state": state.world_state,
+        }
     return {
         "current_scene_id": scene.id,
         "action_text": action_text,
@@ -181,9 +192,14 @@ def advance(action_text: str, evaluation: dict[str, Any]) -> dict[str, Any]:
             "outcome": current.outcome,
         }
 
-    transition = current.transitions[eval_obj.transition_index]
+    # Resolve the transition, honoring evidence guards (transition.requires):
+    # the AI's pick can be held back from an outcome the collected evidence
+    # doesn't support. Engine-deterministic, not AI.
+    _idx, transition = select_transition(
+        current, eval_obj.transition_index, state.world_state
+    )
 
-    # Apply the transition's declared state delta (engine-deterministic, not AI).
+    # Apply the transition's declared state delta.
     state.world_state.update(transition.state_delta)
 
     next_scene = episode.scenes[transition.next_scene_id]

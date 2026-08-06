@@ -42,6 +42,13 @@ def load_episode(episode_id: str) -> Episode:
                     condition=t["condition"],
                     next_scene_id=t["next_scene_id"],
                     state_delta=json.loads(t["state_delta"] or "{}"),
+                    # `requires` is a newer column (wander#28); older episode DBs
+                    # don't have it, so read defensively rather than assume it.
+                    requires=(
+                        json.loads(t["requires"])
+                        if "requires" in t.keys() and t["requires"]
+                        else []
+                    ),
                 )
                 for t in conn.execute(
                     "SELECT * FROM transitions WHERE scene_id = ? ORDER BY position",
@@ -61,6 +68,19 @@ def load_episode(episode_id: str) -> Episode:
                 outcome=scene_row["outcome"],
             )
 
+        # Optional evidence-bag manifest. The table is new (wander#28) and most
+        # episodes don't have it, so probe sqlite_master rather than assume the
+        # table exists — a missing table just means "no bag", not an error.
+        inventory_manifest: dict[str, str] = {}
+        has_inventory = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_items'"
+        ).fetchone()
+        if has_inventory:
+            for item_row in conn.execute(
+                "SELECT item_key, label FROM inventory_items ORDER BY position"
+            ).fetchall():
+                inventory_manifest[item_row["item_key"]] = item_row["label"]
+
         episode = Episode(
             id=meta_row["id"],
             title=meta_row["title"],
@@ -71,6 +91,7 @@ def load_episode(episode_id: str) -> Episode:
             opening_scene_id=meta_row["opening_scene_id"],
             initial_world_state=json.loads(meta_row["initial_world_state"]),
             scenes=scenes,
+            inventory_manifest=inventory_manifest,
         )
         _cache[episode_id] = episode
         return episode

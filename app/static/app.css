@@ -163,3 +163,85 @@ html, body {
     font-size: 0.9rem;
     color: #c8c4bd;
 }
+
+/* Evidence bag (wander#28) — shown when the player asks "what's in my bag?" */
+.bag {
+    max-width: 60ch;
+    margin: 0 0 1.2rem;
+    padding: 0.8rem 1rem;
+    background: #12160f;
+    border: 1px solid #2a331f;
+    border-radius: 4px;
+}
+
+.bag-header {
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #9db07f;
+    margin-bottom: 0.5rem;
+}
+
+.bag-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.bag-item {
+    display: flex;
+    gap: 0.55rem;
+    align-items: baseline;
+    font-size: 0.92rem;
+}
+
+.bag-mark {
+    width: 1rem;
+    flex: none;
+    text-align: center;
+}
+
+.bag-have .bag-mark { color: #7fd08a; }
+.bag-have .bag-label { color: #e6e2da; }
+.bag-missing .bag-mark { color: #5a5a5a; }
+.bag-missing .bag-label { color: #7a7a7a; }
+
+/* Free-text action input (hard mode + meta-commands like the bag query) */
+.freetext {
+    display: flex;
+    gap: 0.5rem;
+    max-width: 60ch;
+    margin: 0.75rem 0 0;
+}
+
+.freetext-input {
+    flex: 1;
+    padding: 0.6rem 0.8rem;
+    background: #1a1a1a;
+    color: inherit;
+    border: 1px solid #2a2a2a;
+    border-radius: 4px;
+    font: inherit;
+}
+
+.freetext-input:focus {
+    outline: none;
+    border-color: #3a4a2a;
+}
+
+.freetext-submit {
+    padding: 0.6rem 1rem;
+    background: #1f2a14;
+    color: #d6e0c8;
+    border: 1px solid #33421f;
+    border-radius: 4px;
+    font: inherit;
+    cursor: pointer;
+}
+
+.freetext-submit:hover {
+    background: #26331a;
+}

@@ -6,8 +6,9 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from app import ai
+from app import ai, inventory
 from app.episodes import load_episode
+from app.scenes import select_transition
 from app.session import ActionRecord, SessionState
 
 BASE_DIR = Path(__file__).parent
@@ -83,6 +84,27 @@ async def action(
     if scene is None:
         raise HTTPException(status_code=404)
 
+    # "What's in my bag?" is a meta-command, not an incident action: print the
+    # collected evidence and stay put — no evaluation, no score, no scene
+    # advance, not recorded in history. Re-render the same scene with the bag
+    # shown (choices regenerated so the player keeps their options).
+    if inventory.is_inventory_query(action_text):
+        try:
+            choices = await ai.generate_choices(scene, state.world_state)
+        except Exception as exc:
+            return _render_error(request, exc)
+        return templates.TemplateResponse(
+            request,
+            "scene.html",
+            {
+                "scene": scene,
+                "choices": choices,
+                "evaluation": None,
+                "prior_action": None,
+                "bag": inventory.collected_items(episode, state.world_state),
+            },
+        )
+
     try:
         evaluation = await ai.evaluate_action(scene, action_text, state.world_state)
     except Exception as exc:
@@ -109,10 +131,12 @@ async def action(
             },
         )
 
-    # Pick transition (bounded by the model's index) and apply its declared
-    # state_delta. The engine — not the AI — owns state transitions.
-    idx = max(0, min(evaluation.transition_index, len(scene.transitions) - 1))
-    transition = scene.transitions[idx]
+    # Resolve the transition: the AI picks by index, but evidence guards
+    # (transition.requires) can hold the player back from an outcome they
+    # didn't earn. The engine — not the AI — owns state and gating.
+    _idx, transition = select_transition(
+        scene, evaluation.transition_index, state.world_state
+    )
     state.world_state.update(transition.state_delta)
     next_scene = episode.scenes[transition.next_scene_id]
     state.current_scene_id = next_scene.id
