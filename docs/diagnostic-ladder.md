@@ -12,7 +12,7 @@ logs.
 ## Be on the right screen
 - **Operate** from the real-time service-metrics view — nothing but latency / requests / errors.
 - The summary/release dashboard (with the big health gauges) is the **broadcast** view — good for the periodic snapshot you post, not for diagnosing. The gauges are the *most lagged* thing on it; your eyes belong on the real-time errors panel.
-- Once anything goes yellow, the summary view is no longer enough. Drill.
+- The moment anything reads abnormal — to *any* degree — the summary view is no longer enough. Drill. (**"Yellow" is a posture, not a literal color to wait for.** At the escalation desk, if you're waiting for the dashboard to actually turn yellow, you've already waited too long.)
 
 ## The ladder — climb until you can name the ask
 1. **Service metrics** (real-time) → *which service?* Isolate the climbing line.
