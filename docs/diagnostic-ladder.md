@@ -1,0 +1,29 @@
+# Diagnostic ladder — fastest path to isolation
+
+For release support and first response: the quickest way into operations to
+isolate *which service and which operation* is failing, before you drown in
+logs.
+
+*Genericized template — localize with your dashboards' names.*
+
+> Metrics are real-time and localize. Logs lag but explain.
+> **Localize before you read.**
+
+## Be on the right screen
+- **Operate** from the real-time service-metrics view — nothing but latency / requests / errors.
+- The summary/release dashboard (with the big health gauges) is the **broadcast** view — good for the periodic snapshot you post, not for diagnosing. The gauges are the *most lagged* thing on it; your eyes belong on the real-time errors panel.
+- Once anything goes yellow, the summary view is no longer enough. Drill.
+
+## The ladder — climb until you can name the ask
+1. **Service metrics** (real-time) → *which service?* Isolate the climbing line.
+2. **Operation metrics** for that service (real-time) → *which operations — one, or all? recovering?* All of them with no quick recovery = it's real, not a blip.
+3. **Status codes** → *what class of failure?* The fast, universal classifier before you read any message body (e.g. a wall of 401s → authentication / credentials).
+4. **Log message body** → *the specific artifact* — the named file, the missing variable. That names the SME who owns it.
+
+## Two rules under pressure
+- **Don't wait on logs** when real-time metrics sit right above them. Release blips are short; log processing lags — use the real-time rungs to make the hold-vs-act call.
+- **The specific error beats the hunt.** A log that names the file gets you to the owner directly — you don't have to find the one commit in a big release.
+
+**The point:** climb only until you can say *which service, which operation,
+what class, which artifact.* That's a routable escalation — hand it to the SME
+who owns it.
