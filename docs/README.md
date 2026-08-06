@@ -9,6 +9,7 @@ training design frame calls for — deliberately tight, one glance, no scrolling
 |---|---|
 | [Incident tiers — roles at a glance](incident-tier-roles.md) | Who owns what across Tiers 1/2/3, so you can see your own role and the others' at the same time during an incident. |
 | [Diagnostic ladder — fastest path to isolation](diagnostic-ladder.md) | The quickest way into operations to isolate *which service and operation* is failing, before you drown in logs. |
+| [HTTP status triage — fast cause classification](http-status-triage.md) | Rung 3 of the ladder: what a wall of a given status code says about internal vs. external and software vs. config, and where to look first. |
 
 ## Localize before you print
 
