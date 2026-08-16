@@ -103,10 +103,19 @@ class PerformClient:
         except httpx.HTTPError as e:
             log.debug("perform stop_voice failed: %s", e)
 
-    def speak(self, text: str, *, label: str, treatment: str | None = None) -> None:
+    def speak(
+        self,
+        text: str,
+        *,
+        label: str,
+        voice: str | None = None,
+        treatment: str | None = None,
+    ) -> None:
         """Place one utterance on the voice bus. Best-effort; empty text is a
-        no-op. `label` is the opaque trace-correlation handle Perform logs but
-        never interprets (SPEC §3)."""
+        no-op. `voice` overrides the client default per-utterance (an empty
+        string is an explicit "system default"); `None` keeps the client
+        default. `label` is the opaque trace-correlation handle Perform logs
+        but never interprets (SPEC §3)."""
         if not self._enabled:
             return
         flat = " ".join((text or "").split())
@@ -116,7 +125,7 @@ class PerformClient:
             flat = flat[:_MAX_CHARS]
         body = {
             "text": flat,
-            "voice": self._voice,
+            "voice": self._voice if voice is None else voice,
             "bus": _VOICE_BUS,
             "treatment": treatment or self._treatment,
             "label": label,
@@ -127,19 +136,21 @@ class PerformClient:
             log.debug("perform speak failed (%s): %s", label, e)
 
     def narrate_turn(
-        self, lines: Iterable[tuple[str, str]], *, stop_first: bool = True
+        self, lines: Iterable[tuple[str, str, str]], *, stop_first: bool = True
     ) -> None:
-        """Speak an ordered list of (text, label) on the voice bus. Runs as a
-        background task; the lines queue serially on the one bus and play in
-        order. `stop_first` interrupts whatever was playing (a scene change);
-        pass False to append (e.g. feedback then the next scene, uninterrupted)."""
+        """Speak an ordered list of (text, label, voice) on the voice bus. Runs
+        as a background task; the lines queue serially on the one bus and play
+        in order. `voice` per line is a resolved voice name ("" = system
+        default) — Wander resolves logical roles to voices (harness/cast.py)
+        before calling. `stop_first` interrupts whatever was playing (a scene
+        change); pass False to append (feedback then the next scene, uninterrupted)."""
         if not self._enabled:
             return
         with _tracer.start_as_current_span("wander.perform.narrate"):
             if stop_first:
                 self.stop_voice()
-            for text, label in lines:
-                self.speak(text, label=label)
+            for text, label, voice in lines:
+                self.speak(text, label=label, voice=voice)
 
     def close(self) -> None:
         if self._client is not None:

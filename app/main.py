@@ -12,6 +12,7 @@ from app.episodes import load_episode
 from app.models import Evaluation
 from app.scenes import Scene, select_transition
 from app.session import ActionRecord, SessionState
+from harness import cast
 from harness.perform import PerformClient
 
 BASE_DIR = Path(__file__).parent
@@ -36,11 +37,19 @@ def _narration(
     so advancing a scene cuts any narration still playing."""
     if not performer.enabled:
         return None
-    lines: list[tuple[str, str]] = []
+    # Two logical roles for now: the in-world 'narrator' (scene narrative) and
+    # the out-of-world 'coach' (feedback), resolved to voices via the cast seam
+    # (harness/cast.py → Conduct registry later). Distinct voices make "the
+    # world" and "the coach" audibly different.
+    lines: list[tuple[str, str, str]] = []
     if evaluation is not None:
         feedback = f"{evaluation.explanation} {evaluation.coaching}".strip()
-        lines.append((feedback, f"{episode_id}:{scene.id}:feedback"))
-    lines.append((scene.narrative, f"{episode_id}:{scene.id}:narrative"))
+        lines.append(
+            (feedback, f"{episode_id}:{scene.id}:feedback", cast.resolve_voice("coach"))
+        )
+    lines.append(
+        (scene.narrative, f"{episode_id}:{scene.id}:narrative", cast.resolve_voice("narrator"))
+    )
     return BackgroundTask(performer.narrate_turn, lines)
 
 
