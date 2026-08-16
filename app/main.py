@@ -13,7 +13,7 @@ from app.models import Evaluation
 from app.scenes import Scene, select_transition
 from app.session import ActionRecord, SessionState
 from harness import cast
-from harness.perform import PerformClient
+from harness.narrator import Narrator
 
 BASE_DIR = Path(__file__).parent
 DEFAULT_EPISODE_ID = "forest-demo"
@@ -23,24 +23,23 @@ app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
 # Narrator surface. Off unless WANDER_PERFORM is set, so ordinary runs stay
-# silent; when on, each scene is spoken through Perform's voice bus.
-performer = PerformClient.from_env()
+# silent; when on, each scene is synthesized by Conduct and played by Perform.
+narrator = Narrator.from_env()
 
 
 def _narration(
     episode_id: str, scene: Scene, evaluation: Evaluation | None = None
 ) -> BackgroundTask | None:
-    """A background task that narrates this turn through Perform, or None when
-    narration is off. Order on the voice bus: the action's feedback (if any),
-    then the scene's narrative. It runs *after* the HTTP response is sent, so
-    the page never waits on speech synthesis; narrate_turn stops the bus first
-    so advancing a scene cuts any narration still playing."""
-    if not performer.enabled:
+    """A background task that narrates this turn, or None when narration is off.
+    Order on the voice bus: the action's feedback (if any), then the scene's
+    narrative. It runs *after* the HTTP response is sent, so the page never
+    waits on synthesis; the narrator stops the bus first so advancing a scene
+    cuts any narration still playing."""
+    if not narrator.enabled:
         return None
-    # Two logical roles for now: the in-world 'narrator' (scene narrative) and
-    # the out-of-world 'coach' (feedback), resolved to voices via the cast seam
-    # (harness/cast.py → Conduct registry later). Distinct voices make "the
-    # world" and "the coach" audibly different.
+    # Two logical roles: the in-world 'narrator' (scene narrative) and the
+    # out-of-world 'coach' (feedback), each resolved to a logical voice name
+    # (harness/cast.py) that Conduct's registry synthesizes — audibly distinct.
     lines: list[tuple[str, str, str]] = []
     if evaluation is not None:
         feedback = f"{evaluation.explanation} {evaluation.coaching}".strip()
@@ -50,7 +49,7 @@ def _narration(
     lines.append(
         (scene.narrative, f"{episode_id}:{scene.id}:narrative", cast.resolve_voice("narrator"))
     )
-    return BackgroundTask(performer.narrate_turn, lines)
+    return BackgroundTask(narrator.narrate, lines)
 
 
 def _render_error(request: Request, exc: Exception) -> HTMLResponse:

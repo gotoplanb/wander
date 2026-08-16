@@ -1,18 +1,17 @@
-"""Cast — which voice speaks a given role. THE resolver seam for Conduct.
+"""Cast — which *logical voice name* speaks a given role.
 
-Wander owns the cast (participant → voice) per Perform SPEC §2, but the
-authoritative mapping is slated to live in Conduct as a named-voice registry
-(gotoplanb/conduct#50): a client asks for a logical role and gets a consistent
-voice without carrying the table. This module is that single seam.
+Per the conduct#50 decision: Wander owns the cast (participant → logical voice
+name); Conduct's named-voice registry (conduct#51, live) resolves logical names
+→ real synthesis voices and 400s on unknown ones. So this module maps a role to
+a **logical name** like "narrator" or "ops-manager" — never an engine, a voice
+file, or an OS `say` voice. That logical name is passed straight through as the
+`voice` field on Conduct `/tts`; Conduct decides what actually speaks it.
 
-Today `resolve_voice` reads a per-role env override — a deliberate stopgap so
-multi-voice is demonstrable *before* the registry exists. When the registry
-lands, this function becomes a call to Conduct and nothing else in Wander
-changes: the render path and episodes only ever name logical roles
-('narrator', 'coach', later in-world participants like 'tier1' /
-'leadership' / 'customer'), never a machine's installed voice names.
+`GET :8000/voices` (with the client key) lists the logical names available.
+Currently: `narrator`, `ops-manager`. Add roles here as episodes introduce
+participants; register the matching voices in Conduct.
 
-An empty string means "no override — let Perform/`say` use its default voice."
+An empty string means "no name — let Conduct use its default voice."
 """
 
 from __future__ import annotations
@@ -20,19 +19,30 @@ from __future__ import annotations
 import os
 
 _ENV_PREFIX = "WANDER_VOICE_"
+# Role → logical voice name. Overridable per role via WANDER_VOICE_<ROLE>.
+# 'coach' borrows the ops-manager voice for now so feedback is audibly distinct
+# from the narrator; swap to a dedicated feedback voice once one is registered.
+_DEFAULTS = {
+    "narrator": "narrator",
+    "coach": "ops-manager",
+}
 # Legacy single-narrator var kept working as an alias for the narrator role.
 _LEGACY = {"narrator": "WANDER_NARRATOR_VOICE"}
 
 
 def resolve_voice(role: str) -> str:
-    """Voice name for a logical role, or "" for the system default.
+    """Logical voice name for a role, or "" for Conduct's default.
 
-    Stopgap resolution order (until conduct#50): ``WANDER_VOICE_<ROLE>``, then
-    a legacy alias for known roles, then empty (default). Unknown roles simply
-    resolve to the default voice rather than erroring — a new role added to an
-    episode degrades to "narrated in the default voice", never a crash."""
+    Resolution order: ``WANDER_VOICE_<ROLE>`` env override, a legacy alias for
+    known roles, then the built-in default map. An unknown role resolves to ""
+    (Conduct default) rather than erroring — a new role added to an episode
+    degrades to "spoken in the default voice", never a crash."""
     role = role.strip().lower()
     value = os.environ.get(_ENV_PREFIX + role.upper())
-    if value is None and role in _LEGACY:
-        value = os.environ.get(_LEGACY[role])
-    return (value or "").strip()
+    if value is not None:
+        return value.strip()
+    if role in _LEGACY:
+        legacy = os.environ.get(_LEGACY[role])
+        if legacy:
+            return legacy.strip()
+    return _DEFAULTS.get(role, "")

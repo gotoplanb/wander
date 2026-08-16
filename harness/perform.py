@@ -135,6 +135,26 @@ class PerformClient:
         except httpx.HTTPError as e:
             log.debug("perform speak failed (%s): %s", label, e)
 
+    def play_path(
+        self, path: str, *, label: str, treatment: str | None = None
+    ) -> None:
+        """Place an already-synthesized audio file on the voice bus. This is
+        the scenario path: Conduct generated it, Wander hands over the local
+        path (same host), Perform plays it (SPEC §4). Best-effort."""
+        if not self._enabled:
+            return
+        body = {
+            "path": path,
+            "media": "audio",
+            "duration": {"kind": "intrinsic"},
+            "treatment": treatment or self._treatment,
+            "label": label,
+        }
+        try:
+            self._http().post(f"/buses/{_VOICE_BUS}/items", json=body)
+        except httpx.HTTPError as e:
+            log.debug("perform play_path failed (%s): %s", label, e)
+
     def narrate_turn(
         self, lines: Iterable[tuple[str, str, str]], *, stop_first: bool = True
     ) -> None:

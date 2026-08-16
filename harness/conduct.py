@@ -20,9 +20,11 @@ model bench fan-out is `force_shadows=True` over a Conduct-configured
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -33,6 +35,7 @@ from harness.telemetry import get_tracer
 
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled"})
 
+log = logging.getLogger(__name__)
 _tracer = get_tracer(__name__)
 
 
@@ -188,6 +191,48 @@ class ConductClient:
         """
         data = self._get(f"/jobs/{parent_job_id}/shadows")
         return [Shadow.from_dict(s) for s in (data.get("shadows") or [])]
+
+    # ----- text-to-speech ----------------------------------------------
+
+    def tts(
+        self,
+        text: str,
+        *,
+        voice: str = "",
+        output_dir: str | os.PathLike[str],
+        poll_timeout_s: float = 60.0,
+    ) -> str | None:
+        """Synthesize `text` in a logical `voice` and return the local path to
+        the resulting audio, or None on any failure.
+
+        `voice` is a logical name (conduct#51) resolved server-side; empty
+        lets Conduct pick its default. The worker writes `output/{job}.mp3`,
+        which — same host — Wander hands straight to Perform. Best-effort:
+        narration must never take down the game, so every failure logs and
+        returns None rather than raising.
+        """
+        with _tracer.start_as_current_span("wander.conduct.tts") as span:
+            if voice:
+                span.set_attribute("tts.voice", voice)
+            body: dict[str, Any] = {"text": text}
+            if voice:
+                body["voice"] = voice
+            try:
+                resp = self._post("/tts", json=body)
+                job_id = str(resp["job_id"])
+                span.set_attribute(telemetry.JOB_ID, job_id)
+                job = self.poll_until_terminal(job_id, timeout_s=poll_timeout_s)
+            except (ConductError, KeyError) as e:
+                log.warning("tts synth failed (voice=%r): %s", voice, e)
+                return None
+            if job.status != "complete":
+                log.warning("tts job %s ended %s", job_id, job.status)
+                return None
+            path = Path(output_dir) / f"{job_id}.mp3"
+            if not path.exists():
+                log.warning("tts output missing on disk: %s", path)
+                return None
+            return str(path)
 
     # ----- polling ------------------------------------------------------
 
