@@ -5,11 +5,14 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 
 from app import ai, inventory
 from app.episodes import load_episode
-from app.scenes import select_transition
+from app.models import Evaluation
+from app.scenes import Scene, select_transition
 from app.session import ActionRecord, SessionState
+from harness.perform import PerformClient
 
 BASE_DIR = Path(__file__).parent
 DEFAULT_EPISODE_ID = "forest-demo"
@@ -17,6 +20,28 @@ DEFAULT_EPISODE_ID = "forest-demo"
 app = FastAPI(title="Wanderer")
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
+
+# Narrator surface. Off unless WANDER_PERFORM is set, so ordinary runs stay
+# silent; when on, each scene is spoken through Perform's voice bus.
+performer = PerformClient.from_env()
+
+
+def _narration(
+    episode_id: str, scene: Scene, evaluation: Evaluation | None = None
+) -> BackgroundTask | None:
+    """A background task that narrates this turn through Perform, or None when
+    narration is off. Order on the voice bus: the action's feedback (if any),
+    then the scene's narrative. It runs *after* the HTTP response is sent, so
+    the page never waits on speech synthesis; narrate_turn stops the bus first
+    so advancing a scene cuts any narration still playing."""
+    if not performer.enabled:
+        return None
+    lines: list[tuple[str, str]] = []
+    if evaluation is not None:
+        feedback = f"{evaluation.explanation} {evaluation.coaching}".strip()
+        lines.append((feedback, f"{episode_id}:{scene.id}:feedback"))
+    lines.append((scene.narrative, f"{episode_id}:{scene.id}:narrative"))
+    return BackgroundTask(performer.narrate_turn, lines)
 
 
 def _render_error(request: Request, exc: Exception) -> HTMLResponse:
@@ -66,6 +91,7 @@ async def index(request: Request) -> HTMLResponse:
             "prior_action": None,
             "content_template": "scene.html",
         },
+        background=_narration(state.episode_id, scene),  # type: ignore[arg-type]
     )
 
 
@@ -129,6 +155,7 @@ async def action(
                 "evaluation": evaluation,
                 "prior_action": action_text,
             },
+            background=_narration(state.episode_id, scene, evaluation),
         )
 
     # Resolve the transition: the AI picks by index, but evidence guards
@@ -156,4 +183,5 @@ async def action(
             "evaluation": evaluation,
             "prior_action": action_text,
         },
+        background=_narration(state.episode_id, next_scene, evaluation),
     )
