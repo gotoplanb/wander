@@ -81,6 +81,13 @@ def load_episode(episode_id: str) -> Episode:
             ).fetchall():
                 inventory_manifest[item_row["item_key"]] = item_row["label"]
 
+        # perform_treatment is a newer, optional column — read defensively so
+        # older episode DBs (which lack it) still load.
+        meta_keys = meta_row.keys()
+        perform_treatment = (
+            meta_row["perform_treatment"] if "perform_treatment" in meta_keys else None
+        )
+
         episode = Episode(
             id=meta_row["id"],
             title=meta_row["title"],
@@ -92,6 +99,7 @@ def load_episode(episode_id: str) -> Episode:
             initial_world_state=json.loads(meta_row["initial_world_state"]),
             scenes=scenes,
             inventory_manifest=inventory_manifest,
+            perform_treatment=perform_treatment,
         )
         _cache[episode_id] = episode
         return episode

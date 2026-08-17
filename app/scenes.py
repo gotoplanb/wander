@@ -85,3 +85,8 @@ class Episode:
     # flags are collectible items and how they read to the player. Empty for
     # episodes that don't declare an `inventory_items` table. See app/inventory.py.
     inventory_manifest: dict[str, str] = field(default_factory=dict)
+    # Optional Perform treatment applied to this episode's narration —
+    # clean | phone | internal_bridge | incident_bridge (Perform SPEC §3). Lets
+    # an incident episode sound like a bridge without any per-scene work. None
+    # falls back to the narrator's configured default.
+    perform_treatment: str | None = None

@@ -80,7 +80,10 @@ CREATE TABLE episode_metadata (
     author TEXT,
     world_constraints TEXT,
     opening_scene_id TEXT NOT NULL,
-    initial_world_state TEXT NOT NULL DEFAULT '{}'
+    initial_world_state TEXT NOT NULL DEFAULT '{}',
+    -- Perform treatment for this episode's narration (SPEC §3): makes the whole
+    -- thing sound like an incident bridge without any per-scene work.
+    perform_treatment TEXT
 );
 
 CREATE TABLE scenes (
@@ -146,8 +149,9 @@ EPISODE_META = {
         "notify the party that can fix it, and hand leadership a decision "
         "brief — before the fifteen-minute partner clock runs out."
     ),
-    "version": "0.2.0",
+    "version": "0.3.0",
     "author": "Dave Stanton",
+    "perform_treatment": "incident_bridge",
     "world_constraints": (
         "Setting: a modern online booking platform's incident response, "
         "present day, in the team's #incident chat channel and dashboards. "
@@ -864,8 +868,8 @@ def main() -> None:
         conn.execute(
             "INSERT INTO episode_metadata "
             "(id, title, description, version, author, world_constraints, "
-            " opening_scene_id, initial_world_state) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " opening_scene_id, initial_world_state, perform_treatment) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 EPISODE_META["id"],
                 EPISODE_META["title"],
@@ -875,6 +879,7 @@ def main() -> None:
                 EPISODE_META["world_constraints"],
                 EPISODE_META["opening_scene_id"],
                 json.dumps(EPISODE_META["initial_world_state"]),
+                EPISODE_META.get("perform_treatment"),
             ),
         )
         for scene in SCENES:

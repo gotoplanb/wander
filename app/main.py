@@ -10,7 +10,7 @@ from starlette.background import BackgroundTask
 from app import ai, inventory
 from app.episodes import load_episode
 from app.models import Evaluation
-from app.scenes import Scene, select_transition
+from app.scenes import Episode, Scene, select_transition
 from app.session import ActionRecord, SessionState
 from harness import cast
 from harness.narrator import Narrator
@@ -27,14 +27,21 @@ templates = Jinja2Templates(directory=BASE_DIR / "templates")
 narrator = Narrator.from_env()
 
 
+# Terminal outcome → a built-in Perform tone on the music bus, under the
+# closing narration. A subtle "how it landed" cue at the end of a scenario.
+_OUTCOME_CUES = {"success": "tone.ok", "failure": "tone.error", "partial": "tone.warn"}
+
+
 def _narration(
-    episode_id: str, scene: Scene, evaluation: Evaluation | None = None
+    episode: Episode, scene: Scene, evaluation: Evaluation | None = None
 ) -> BackgroundTask | None:
     """A background task that narrates this turn, or None when narration is off.
     Order on the voice bus: the action's feedback (if any), then the scene's
     narrative. It runs *after* the HTTP response is sent, so the page never
     waits on synthesis; the narrator stops the bus first so advancing a scene
-    cuts any narration still playing."""
+    cuts any narration still playing. Uses the episode's Perform treatment (so
+    an incident episode sounds like a bridge) and plays an outcome cue when the
+    scene is terminal."""
     if not narrator.enabled:
         return None
     # Two logical roles: the in-world 'narrator' (scene narrative) and the
@@ -44,12 +51,15 @@ def _narration(
     if evaluation is not None:
         feedback = f"{evaluation.explanation} {evaluation.coaching}".strip()
         lines.append(
-            (feedback, f"{episode_id}:{scene.id}:feedback", cast.resolve_voice("coach"))
+            (feedback, f"{episode.id}:{scene.id}:feedback", cast.resolve_voice("coach"))
         )
     lines.append(
-        (scene.narrative, f"{episode_id}:{scene.id}:narrative", cast.resolve_voice("narrator"))
+        (scene.narrative, f"{episode.id}:{scene.id}:narrative", cast.resolve_voice("narrator"))
     )
-    return BackgroundTask(narrator.narrate, lines)
+    cue = _OUTCOME_CUES.get(scene.outcome or "") if scene.is_terminal else None
+    return BackgroundTask(
+        narrator.narrate, lines, treatment=episode.perform_treatment, cue=cue
+    )
 
 
 def _render_error(request: Request, exc: Exception) -> HTMLResponse:
@@ -99,7 +109,7 @@ async def index(request: Request) -> HTMLResponse:
             "prior_action": None,
             "content_template": "scene.html",
         },
-        background=_narration(state.episode_id, scene),  # type: ignore[arg-type]
+        background=_narration(episode, scene),
     )
 
 
@@ -163,7 +173,7 @@ async def action(
                 "evaluation": evaluation,
                 "prior_action": action_text,
             },
-            background=_narration(state.episode_id, scene, evaluation),
+            background=_narration(episode, scene, evaluation),
         )
 
     # Resolve the transition: the AI picks by index, but evidence guards
@@ -191,5 +201,5 @@ async def action(
             "evaluation": evaluation,
             "prior_action": action_text,
         },
-        background=_narration(state.episode_id, next_scene, evaluation),
+        background=_narration(episode, next_scene, evaluation),
     )

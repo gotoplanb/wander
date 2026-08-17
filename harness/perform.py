@@ -135,6 +135,24 @@ class PerformClient:
         except httpx.HTTPError as e:
             log.debug("perform speak failed (%s): %s", label, e)
 
+    def cue(self, asset: str, *, bus: str, label: str) -> None:
+        """Place a built-in library asset (e.g. a `tone.*`) on a bus by logical
+        name. Used for outcome cues on the music bus — a separate lane from the
+        voice, so the tone plays concurrently and ducked under the narration.
+        Best-effort."""
+        if not self._enabled:
+            return
+        body = {
+            "asset": asset,
+            "media": "audio",
+            "duration": {"kind": "intrinsic"},
+            "label": label,
+        }
+        try:
+            self._http().post(f"/buses/{bus}/items", json=body)
+        except httpx.HTTPError as e:
+            log.debug("perform cue failed (%s): %s", asset, e)
+
     def play_path(
         self, path: str, *, label: str, treatment: str | None = None
     ) -> None:

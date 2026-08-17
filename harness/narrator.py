@@ -90,17 +90,39 @@ class Narrator:
         return self._enabled
 
     def narrate(
-        self, lines: Iterable[tuple[str, str, str]], *, stop_first: bool = True
+        self,
+        lines: Iterable[tuple[str, str, str]],
+        *,
+        stop_first: bool = True,
+        treatment: str | None = None,
+        cue: str | None = None,
     ) -> None:
         """Speak an ordered list of (text, label, voice). Runs as a background
         task so the request never waits on synthesis. `stop_first` clears the
-        voice bus so advancing a scene cuts stale narration."""
+        voice bus so advancing a scene cuts stale narration. `treatment`
+        overrides the audio treatment for this turn (e.g. incident_bridge).
+        `cue` is a built-in tone asset played on the music bus — a separate
+        lane, so it lands concurrently and ducked under the narration (used for
+        outcome cues on terminal scenes)."""
         if not self._enabled:
             return
         with _tracer.start_as_current_span("wander.narrate") as span:
             span.set_attribute("narrate.backend", self._backend)
             if stop_first:
                 self._performer.stop_voice()
+
+            cued = False
+
+            def _maybe_cue() -> None:
+                # Fire the outcome cue right as the first voice audio is placed,
+                # not up front — otherwise the synth delay lets a sub-second
+                # tone finish before the voice even starts, so it leads instead
+                # of underlaying.
+                nonlocal cued
+                if cue and not cued:
+                    self._performer.cue(cue, bus="music", label=f"cue:{cue}")
+                    cued = True
+
             for text, label, voice in lines:
                 if not (text or "").strip():
                     continue
@@ -109,10 +131,12 @@ class Narrator:
                         text, voice=voice, output_dir=self._output_dir
                     )
                     if path:
-                        self._performer.play_path(path, label=label)
+                        _maybe_cue()
+                        self._performer.play_path(path, label=label, treatment=treatment)
                 else:
                     # say backend: one system voice; logical names don't apply.
-                    self._performer.speak(text, label=label, voice="")
+                    _maybe_cue()
+                    self._performer.speak(text, label=label, voice="", treatment=treatment)
 
     def close(self) -> None:
         self._performer.close()
