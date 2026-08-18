@@ -153,6 +153,27 @@ class PerformClient:
         except httpx.HTTPError as e:
             log.debug("perform cue failed (%s): %s", asset, e)
 
+    def show_backdrop(
+        self, path: str, *, label: str, transition: str = "dissolve"
+    ) -> None:
+        """Place a still on the backdrop bus (the visual surface, /surface).
+        `until_replaced` so it holds until the next scene's backdrop swaps it
+        in; `dissolve` because a hard cut between backdrops looks broken in a
+        way it doesn't sound broken (SPEC §3). Best-effort."""
+        if not self._enabled:
+            return
+        body = {
+            "path": path,
+            "media": "image",
+            "duration": {"kind": "until_replaced"},
+            "transition": transition,
+            "label": label,
+        }
+        try:
+            self._http().post("/buses/backdrop/items", json=body)
+        except httpx.HTTPError as e:
+            log.debug("perform show_backdrop failed (%s): %s", label, e)
+
     def play_path(
         self, path: str, *, label: str, treatment: str | None = None
     ) -> None:

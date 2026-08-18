@@ -234,6 +234,46 @@ class ConductClient:
                 return None
             return str(path)
 
+    def image(
+        self,
+        prompt: str,
+        *,
+        style: str = "",
+        output_dir: str | os.PathLike[str],
+        poll_timeout_s: float = 120.0,
+    ) -> str | None:
+        """Generate a still from `prompt` in a logical `style` and return the
+        local path to the PNG, or None on failure (conduct#53).
+
+        Mirrors `tts`: `style` is a logical name (`GET /styles`) resolved
+        server-side; empty uses Conduct's default. The worker writes
+        `output/{job}.png` for the same-host hand-off to Perform's visual
+        surface. Slow (~20s uncached), so the caller runs this off the request
+        path; a generous poll timeout. Best-effort → None, never raises.
+        """
+        with _tracer.start_as_current_span("wander.conduct.image") as span:
+            if style:
+                span.set_attribute("image.style", style)
+            body: dict[str, Any] = {"prompt": prompt}
+            if style:
+                body["style"] = style
+            try:
+                resp = self._post("/image", json=body)
+                job_id = str(resp["job_id"])
+                span.set_attribute(telemetry.JOB_ID, job_id)
+                job = self.poll_until_terminal(job_id, timeout_s=poll_timeout_s)
+            except (ConductError, KeyError) as e:
+                log.warning("image synth failed (style=%r): %s", style, e)
+                return None
+            if job.status != "complete":
+                log.warning("image job %s ended %s", job_id, job.status)
+                return None
+            path = Path(output_dir) / f"{job_id}.png"
+            if not path.exists():
+                log.warning("image output missing on disk: %s", path)
+                return None
+            return str(path)
+
     # ----- polling ------------------------------------------------------
 
     def poll_until_terminal(

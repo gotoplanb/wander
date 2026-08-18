@@ -57,8 +57,17 @@ def _narration(
         (scene.narrative, f"{episode.id}:{scene.id}:narrative", cast.resolve_voice("narrator"))
     )
     cue = _OUTCOME_CUES.get(scene.outcome or "") if scene.is_terminal else None
+    # Scene still on the visual surface, from the scene's visual_description.
+    # Generated after the audio is placed (slow), so it never delays the voice.
+    backdrop = None
+    if narrator.visual and scene.visual_description.strip():
+        backdrop = (scene.visual_description, f"{episode.id}:{scene.id}:backdrop")
     return BackgroundTask(
-        narrator.narrate, lines, treatment=episode.perform_treatment, cue=cue
+        narrator.narrate,
+        lines,
+        treatment=episode.perform_treatment,
+        cue=cue,
+        backdrop=backdrop,
     )
 
 
