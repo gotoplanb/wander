@@ -15,6 +15,16 @@ def _episode_path(episode_id: str) -> Path:
     return EPISODES_DIR / episode_id / "episode.sqlite"
 
 
+def list_episode_ids() -> list[str]:
+    """Every installed episode id (a subdir of episodes/ with an episode.sqlite),
+    sorted. Drives batch tooling like the asset pre-generator."""
+    if not EPISODES_DIR.is_dir():
+        return []
+    return sorted(
+        d.name for d in EPISODES_DIR.iterdir() if (d / "episode.sqlite").exists()
+    )
+
+
 def load_episode(episode_id: str) -> Episode:
     """Load an episode by id. Cached after first call."""
     if episode_id in _cache:
