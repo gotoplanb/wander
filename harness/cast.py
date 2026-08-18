@@ -8,8 +8,9 @@ file, or an OS `say` voice. That logical name is passed straight through as the
 `voice` field on Conduct `/tts`; Conduct decides what actually speaks it.
 
 `GET :8000/voices` (with the client key) lists the logical names available.
-Currently: `narrator`, `ops-manager`. Add roles here as episodes introduce
-participants; register the matching voices in Conduct.
+Currently: `narrator`, `ops-manager`, `feedback-coach`, `first-responder`,
+`customer`, `escalation-desk` (conduct#54). Add roles here as episodes
+introduce participants; register the matching voices in Conduct.
 
 An empty string means "no name — let Conduct use its default voice."
 """
@@ -19,12 +20,16 @@ from __future__ import annotations
 import os
 
 _ENV_PREFIX = "WANDER_VOICE_"
-# Role → logical voice name. Overridable per role via WANDER_VOICE_<ROLE>.
-# 'coach' borrows the ops-manager voice for now so feedback is audibly distinct
-# from the narrator; swap to a dedicated feedback voice once one is registered.
+# Role → logical voice name (conduct#54). Overridable per role via
+# WANDER_VOICE_<ROLE>. The out-of-world 'coach' now has its own registered
+# voice (feedback-coach) — no longer borrowing ops-manager.
 _DEFAULTS = {
     "narrator": "narrator",
-    "coach": "ops-manager",
+    "coach": "feedback-coach",
+    "first-responder": "first-responder",
+    "escalation-desk": "escalation-desk",
+    "ops-manager": "ops-manager",
+    "customer": "customer",
 }
 # Legacy single-narrator var kept working as an alias for the narrator role.
 _LEGACY = {"narrator": "WANDER_NARRATOR_VOICE"}
